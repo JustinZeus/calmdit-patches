@@ -24,6 +24,10 @@ import app.morphe.extension.shared.Logger;
  * which only it uses.
  * <p>
  * The Award button of comments is also hidden, which is shown by its own composable.
+ * <p>
+ * The buttons can be hidden only in the feeds. The post detail screen, the media viewer and
+ * comments then keep their buttons. The vote count is not limited to the feeds, as it is hidden
+ * when the vote state is created, which does not tell where it is shown.
  */
 @SuppressWarnings("unused")
 public final class HidePostButtonsPatch {
@@ -42,6 +46,14 @@ public final class HidePostButtonsPatch {
      */
     public interface LabeledAction {
         void patch_clearLabel();
+    }
+
+    /**
+     * Where the buttons of posts are hidden.
+     */
+    public enum PostButtonsScope {
+        EVERYWHERE,
+        FEEDS
     }
 
     /**
@@ -73,17 +85,34 @@ public final class HidePostButtonsPatch {
     }
 
     /**
-     * Injection point.
+     * Injection point. Called by the action bars of posts outside the feeds, on the post detail
+     * screen and in the media viewer.
+     *
+     * @return If the buttons are hidden outside the feeds too.
      */
-    public static boolean hideCommentAwardButton() {
-        return Settings.HIDE_POST_AWARD_BUTTON.get();
+    public static boolean hideOutsideFeeds() {
+        return Settings.HIDE_POST_BUTTONS_SCOPE.get() == PostButtonsScope.EVERYWHERE;
     }
 
     /**
      * Injection point.
      */
+    public static boolean hideCommentAwardButton() {
+        return Settings.HIDE_POST_AWARD_BUTTON.get() && hideOutsideFeeds();
+    }
+
+    /**
+     * Injection point. Called by posts in the feeds.
+     */
     public static boolean hideJoinButton() {
         return Settings.HIDE_POST_JOIN_BUTTON.get();
+    }
+
+    /**
+     * Injection point.
+     */
+    public static boolean hidePostDetailJoinButton() {
+        return hideJoinButton() && hideOutsideFeeds();
     }
 
     /**
@@ -195,7 +224,7 @@ public final class HidePostButtonsPatch {
      * @return If the vote buttons on the side of a post in the media viewer are not shown.
      */
     public static boolean hideMediaViewerVoteButtons() {
-        return Settings.HIDE_POST_VOTE_BUTTONS.get();
+        return Settings.HIDE_POST_VOTE_BUTTONS.get() && hideOutsideFeeds();
     }
 
     /**
@@ -205,7 +234,7 @@ public final class HidePostButtonsPatch {
      * @return If the button is not shown.
      */
     public static boolean hideMediaViewerButton(@Nullable String countTestTag) {
-        if (countTestTag == null) return false;
+        if (countTestTag == null || !hideOutsideFeeds()) return false;
 
         return switch (countTestTag) {
             case MEDIA_VIEWER_COMMENT_COUNT -> Settings.HIDE_POST_COMMENT_BUTTON.get();

@@ -49,7 +49,8 @@ private const val EXTENSION_LABELED_ACTION_INTERFACE =
 val hidePostButtonsPatch = patch(
     name = "Hide post buttons",
     description = "Adds options to hide the buttons of posts in the feeds, the post detail screen " +
-            "and the media viewer, such as the Join, vote, comment, award, repost and share buttons. " +
+            "and the media viewer, such as the Join, vote, comment, award, repost and share buttons, " +
+            "everywhere or only in the feeds. " +
             "Hiding the buttons below posts works with Reddit 2026.24.0 and newer."
 ) {
     compatibleWith(COMPATIBILITY_REDDIT)
@@ -58,6 +59,8 @@ val hidePostButtonsPatch = patch(
 
     execute {
         val hideJoinButtonCondition = "invoke-static { }, $EXTENSION_CLASS->hideJoinButton()Z"
+        val hidePostDetailJoinButtonCondition =
+            "invoke-static { }, $EXTENSION_CLASS->hidePostDetailJoinButton()Z"
 
         if (is_2026_37_0_or_greater) {
             PostJoinButtonFingerprint.method.returnEarlyIf(hideJoinButtonCondition)
@@ -82,7 +85,7 @@ val hidePostButtonsPatch = patch(
         }
 
         if (is_2026_39_0_or_greater) {
-            PostDetailJoinButtonFingerprint.method.returnEarlyIf(hideJoinButtonCondition)
+            PostDetailJoinButtonFingerprint.method.returnEarlyIf(hidePostDetailJoinButtonCondition)
         } else if (is_2026_24_0_or_greater) {
             PostDetailJoinButtonLegacyFingerprint.let {
                 it.method.apply {
@@ -92,7 +95,7 @@ val hidePostButtonsPatch = patch(
                     addInstructionsAtControlFlowLabel(
                         index,
                         """
-                            $hideJoinButtonCondition
+                            $hidePostDetailJoinButtonCondition
                             move-result v$register
                             if-nez v$register, :hide
                         """,
@@ -187,13 +190,11 @@ private fun hideActionBarButtons() {
         "invoke-static { }, $EXTENSION_CLASS->hideMediaViewerVoteButtons()Z"
     )
 
-    // The action bars of posts.
-    listOf(
-        PostFooterFingerprint,
-        LinkFooterActionBarFingerprint,
-        PostDetailActionBarFingerprint,
-        MediaViewerActionBarFingerprint
-    ).forEach {
+    // The action bars of posts. Outside the feeds, the buttons are only hidden if the extension
+    // also hides them there.
+    val feedActionBars = listOf(PostFooterFingerprint, LinkFooterActionBarFingerprint)
+    val otherActionBars = listOf(PostDetailActionBarFingerprint, MediaViewerActionBarFingerprint)
+    (feedActionBars + otherActionBars).forEach {
         it.method.apply {
             val actionBarIndex = it.instructionMatches.last().index
             val actionBarInstruction = getInstruction(actionBarIndex)
@@ -238,11 +239,22 @@ private fun hideActionBarButtons() {
 
             val freeRegister = findFreeRegister(actionBarIndex, registers)
 
+            val outsideFeedsCheck = if (it in feedActionBars) {
+                ""
+            } else {
+                """
+                    invoke-static { }, $EXTENSION_CLASS->hideOutsideFeeds()Z
+                    move-result v$freeRegister
+                    if-eqz v$freeRegister, :show_buttons
+                """
+            }
+
             // Mark the hidden vote and comment buttons, remove the other hidden buttons,
             // and don't show the action bar if all of its buttons are hidden.
             addInstructionsAtControlFlowLabel(
                 actionBarIndex,
                 """
+                    $outsideFeedsCheck
                     invoke-static/range { v$voteRegister .. v$voteRegister }, $EXTENSION_CLASS->setVoteButtonsHidden(Ljava/lang/Object;)V
                     invoke-static/range { v$commentRegister .. v$commentRegister }, $EXTENSION_CLASS->setCommentButtonHidden(Ljava/lang/Object;)V
                     $legacyAwardButton
@@ -253,6 +265,8 @@ private fun hideActionBarButtons() {
                     invoke-static/range { v${registers[firstButtonIndex]} .. v${registers[modIndex]} }, $EXTENSION_CLASS->hideActionBar($hideActionBarParameters)Z
                     move-result v$freeRegister
                     if-nez v$freeRegister, :hide_action_bar
+                    :show_buttons
+                    nop
                 """,
                 ExternalLabel("hide_action_bar", getInstruction(actionBarIndex + 1))
             )

@@ -29,6 +29,7 @@ import app.morphe.extension.reddit.patches.GlassNavigationBarPatch.GlassColor;
 import app.morphe.extension.reddit.patches.GlassNavigationBarPatch.GlassStrength;
 import app.morphe.extension.reddit.patches.GlassNavigationBarPatch.GlassStyle;
 import app.morphe.extension.reddit.patches.HideNavigationButtonsPatch;
+import app.morphe.extension.reddit.patches.HidePostButtonsPatch.PostButtonsScope;
 import app.morphe.extension.reddit.patches.PermanentNsfwPatch;
 import app.morphe.extension.reddit.patches.PostSidePanelPatch.FeedDim;
 import app.morphe.extension.reddit.patches.PostSidePanelPatch.PanelWidth;
@@ -250,6 +251,9 @@ public class Settings extends BaseSettings {
     public static final BooleanSetting HIDE_POST_SHARE_COUNT = new BooleanSetting("morphe_hide_post_share_count", FALSE, true);
     public static final BooleanSetting HIDE_POST_VOTE_BUTTONS = new BooleanSetting("morphe_hide_post_vote_buttons", FALSE, true);
     public static final BooleanSetting HIDE_POST_VOTE_COUNT = new BooleanSetting("morphe_hide_post_vote_count", FALSE, true);
+    public static final EnumSetting<PostButtonsScope> HIDE_POST_BUTTONS_SCOPE = new EnumSetting<>("morphe_hide_post_buttons_scope", PostButtonsScope.EVERYWHERE, true,
+            parentsAny(HIDE_POST_AWARD_BUTTON, HIDE_POST_COMMENT_BUTTON, HIDE_POST_JOIN_BUTTON, HIDE_POST_MOD_BUTTON,
+                    HIDE_POST_REPOST_BUTTON, HIDE_POST_SHARE_BUTTON, HIDE_POST_SHARE_COUNT, HIDE_POST_VOTE_BUTTONS));
     public static final BooleanSetting REPOST_BUTTON_DOWNLOAD = new BooleanSetting("morphe_repost_button_download", FALSE);
 
     // Sidebar

@@ -99,6 +99,10 @@ public class PostsPreferenceCategory extends ConditionalPreferenceCategory {
                         Settings.HIDE_POST_VOTE_COUNT
                 ));
             }
+            group.addPreference(new CustomDialogListPreference(
+                    context,
+                    Settings.HIDE_POST_BUTTONS_SCOPE
+            ));
         }
 
         if (RepostButtonDownloadPatch.isPatchIncluded()) {
