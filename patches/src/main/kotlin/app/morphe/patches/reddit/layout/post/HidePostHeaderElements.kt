@@ -13,15 +13,29 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLa
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.util.addInstructionsAtControlFlowLabel
 import app.morphe.patcher.util.findFreeRegister
 import app.morphe.patcher.util.getFreeRegisterProvider
+import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.p0Register
+import app.morphe.patcher.util.proxy.mutableTypes.MutableField.Companion.toMutable
 import app.morphe.patcher.util.registersUsed
 import app.morphe.patcher.util.smali.ExternalLabel
+import app.morphe.patches.reddit.layout.flair.ClassicPostElementToStringFingerprint
 import app.morphe.patches.reddit.misc.version.is_2026_47_0_or_greater
-import app.morphe.util.addInstructionsAtControlFlowLabel
+import app.morphe.util.indexOfFirstInstruction
+import app.morphe.util.indexOfFirstInstructionOrThrow
+import app.morphe.util.indexOfFirstInstructionReversedOrThrow
 import app.morphe.util.setExtensionIsPatchIncluded
+import com.android.tools.smali.dexlib2.AccessFlags
+import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
+import com.android.tools.smali.dexlib2.immutable.ImmutableField
 
 private const val EXTENSION_CLASS =
     "Lapp/morphe/extension/reddit/patches/HidePostHeaderElementsPatch;"
@@ -71,34 +85,135 @@ internal fun hidePostHeaderElements() {
     hideCardUsername()
     hideCompactUsername()
     hideCompactHeaderRow()
+    hideCompactWebsiteSeparator()
 
-    // Mod and admin badges of the author, which the data of the posts then does not get.
+    // Mod and admin badges of the author. The data of every post header in the feeds is created
+    // with these constructors, whichever data the app loaded the post from.
     listOf(
-        MetadataHeaderElementMapperFingerprint,
-        ClassicPostElementMapperFingerprint
+        MetadataHeaderElementToStringFingerprint,
+        ClassicPostElementToStringFingerprint
     ).forEach { it.hideModRoleIndicators() }
 
     setExtensionIsPatchIncluded(EXTENSION_CLASS)
 }
 
 /**
- * Replaces the mod and admin badges, which the matched filters read, with null if the extension
- * hides them.
+ * Removes the mod and admin badges of the author, if the extension hides them, in the constructor
+ * of the class of the matched toString.
  */
 private fun Fingerprint.hideModRoleIndicators() {
-    // The admin badge, then the mod badge, after the status indicator. From the last change
-    // to the first, so the indexes stay valid.
-    listOf(instructionMatches[2], instructionMatches[1]).forEach { match ->
-        val register = match.getInstruction<OneRegisterInstruction>().registerA
+    // The field that toString shows after the name of the badges.
+    val type = originalClassDef.type
+    val badgesField = method.let { toString ->
+        val nameIndex = toString.indexOfFirstInstructionOrThrow {
+            getReference<StringReference>()?.string == ", modRoleIndicators="
+        }
+        val fieldIndex = toString.indexOfFirstInstructionOrThrow(nameIndex) {
+            val field = getReference<FieldReference>()
+            opcode == Opcode.IGET_OBJECT && field != null && field.definingClass == type
+                    && field.type == "Ljava/util/List;"
+        }
+        toString.getInstruction<ReferenceInstruction>(fieldIndex).getReference<FieldReference>()!!
+    }
 
-        method.addInstructions(
-            match.index + 1,
+    val constructors = classDef.methods.filter { it.name == "<init>" }.mapNotNull { constructor ->
+        val index = constructor.indexOfFirstInstruction {
+            opcode == Opcode.IPUT_OBJECT && getReference<FieldReference>() == badgesField
+        }
+        if (index < 0) null else constructor to index
+    }
+    if (constructors.isEmpty()) {
+        throw PatchException("No constructor of $type sets $badgesField")
+    }
+
+    constructors.forEach { (constructor, index) ->
+        val register = constructor.getInstruction<TwoRegisterInstruction>(index).registerA
+
+        constructor.addInstructionsAtControlFlowLabel(
+            index,
             """
-                invoke-static/range { v$register .. v$register }, $EXTENSION_CLASS->getModBadge(Ljava/lang/Object;)Ljava/lang/Object;
+                invoke-static { v$register }, $EXTENSION_CLASS->getModRoleIndicators(Ljava/util/List;)Ljava/util/List;
                 move-result-object v$register
-                check-cast v$register, $MOD_ROLE_INDICATOR_CLASS
             """
         )
+    }
+}
+
+/**
+ * Hides the separator before the website of link posts in the compact view if the header shows
+ * no label before it, as the username is hidden.
+ */
+private fun hideCompactWebsiteSeparator() {
+    // The website is the second parameter of the header row and of the website. The scope
+    // before it is not wide, so the website is in p1.
+    val websiteType = CompactPostHeaderRowFingerprint.originalMethod.parameterTypes[1].toString()
+    CompactPostHeaderWebsiteFingerprint.requireParameter(0, "L")
+    CompactPostHeaderWebsiteFingerprint.requireParameter(1, websiteType)
+
+    // Tells the website if it is shown without the separator.
+    val hideSeparatorField = "$websiteType->patch_hideSeparator:Z"
+    mutableClassDefBy(websiteType).fields.add(
+        ImmutableField(
+            websiteType,
+            "patch_hideSeparator",
+            "Z",
+            AccessFlags.PUBLIC.value,
+            null,
+            null,
+            null
+        ).toMutable()
+    )
+
+    // The header content sets it before it shows the website, from the label before it.
+    CompactPostHeaderContentFingerprint.let {
+        val labelType = MetadataHeaderElementLabelFingerprint.originalMethod.returnType
+        val labelField = it.originalClassDef.fields.single { field -> field.type == labelType }
+        val labelTextField = CompactPostHeaderRowFingerprint.instructionMatches.first().fieldReference
+
+        it.method.apply {
+            val websiteIndex = it.instructionMatches.first().index
+            // Parameters: scope, website, and more.
+            val registers = getInstruction(websiteIndex).registersUsed
+            val registerProvider = getFreeRegisterProvider(websiteIndex, 2, registers)
+            val register = registerProvider.getFreeRegister4Bit()
+            val websiteRegister = registerProvider.getFreeRegister4Bit()
+
+            addInstructionsAtControlFlowLabel(
+                websiteIndex,
+                """
+                    move-object/from16 v$register, p0
+                    iget-object v$register, v$register, ${it.originalClassDef.type}->${labelField.name}:$labelType
+                    iget-object v$register, v$register, $labelTextField
+                    invoke-static { v$register }, $EXTENSION_CLASS->hideCompactWebsiteSeparator(Ljava/lang/String;)Z
+                    move-result v$register
+                    move-object/from16 v$websiteRegister, v${registers[1]}
+                    iput-boolean v$register, v$websiteRegister, $hideSeparatorField
+                """
+            )
+        }
+    }
+
+    // The website skips the separator, which is the last call without a result before its tag.
+    CompactPostHeaderWebsiteFingerprint.let {
+        it.method.apply {
+            val separatorIndex = indexOfFirstInstructionReversedOrThrow(
+                it.instructionMatches.first().index
+            ) {
+                (opcode == Opcode.INVOKE_STATIC || opcode == Opcode.INVOKE_STATIC_RANGE)
+                        && getReference<MethodReference>()?.returnType == "V"
+            }
+            val register = getFreeRegisterProvider(separatorIndex, 1).getFreeRegister4Bit()
+
+            addInstructionsAtControlFlowLabel(
+                separatorIndex,
+                """
+                    move-object/from16 v$register, p1
+                    iget-boolean v$register, v$register, $hideSeparatorField
+                    if-nez v$register, :hide_separator
+                """,
+                ExternalLabel("hide_separator", getInstruction(separatorIndex + 1))
+            )
+        }
     }
 }
 
